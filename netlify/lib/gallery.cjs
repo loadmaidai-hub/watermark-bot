@@ -68,22 +68,24 @@ function flexGallery(messages,{base,secret,label='',now=Date.now()}){
   if(!/^[A-Z0-9_-]{0,30}$/.test(label))label='';
   const entries=assertEntries(messages.map(m=>entryFromMessage(m,{base,secret,now})),now);
   const urls=entries.map(e=>entryUrls(e,base,secret));
-  const rows=[];
-  for(let i=0;i<urls.length;i+=2){
-    rows.push({type:'box',layout:'horizontal',spacing:'xs',contents:urls.slice(i,i+2).map(u=>({
-      type:'image',url:u.preview,flex:1,size:'full',aspectRatio:'4:3',aspectMode:'fit',
+  // Compact mosaic: show every photo but avoid five tall rows of thumbnails.
+  const plans={2:[2],3:[3],4:[2,2],5:[2,3],6:[3,3],7:[3,4],8:[4,4],9:[3,3,3],10:[3,3,4]};
+  const rows=[];let offset=0;
+  for(const count of plans[urls.length]){
+    rows.push({type:'box',layout:'horizontal',spacing:'xs',contents:urls.slice(offset,offset+count).map(u=>({
+      type:'image',url:u.preview,flex:1,size:'full',aspectRatio:'1:1',aspectMode:'cover',
       backgroundColor:'#F0F4F8',action:{type:'uri',uri:u.original}
     }))});
+    offset+=count;
   }
   const title='Watermark Bot'+(label?' · '+label:'');
   return {type:'flex',altText:title+' | สำเร็จ '+entries.length+' ภาพ',contents:{
-    type:'bubble',size:'giga',
-    body:{type:'box',layout:'vertical',spacing:'sm',paddingAll:'12px',contents:[
-      {type:'text',text:title,color:'#002D74',weight:'bold',size:'md',wrap:true},
+    type:'bubble',size:'kilo',
+    body:{type:'box',layout:'vertical',spacing:'xs',paddingAll:'8px',contents:[
+      {type:'text',text:(label||'Watermark Bot')+' · '+entries.length+' ภาพ',color:'#002D74',weight:'bold',size:'sm',wrap:true},
       {type:'box',layout:'vertical',spacing:'xs',contents:rows},
-      {type:'text',text:'ประมวลผลสำเร็จ '+entries.length+' ภาพ',size:'sm',color:'#52647A',align:'center',wrap:true},
-      {type:'text',text:'แตะภาพเพื่อเปิดไฟล์เต็มขนาด',size:'xs',color:'#52647A',align:'center',wrap:true},
-      {type:'button',style:'primary',color:'#002D74',height:'sm',action:{type:'uri',label:'ดาวน์โหลดทั้งหมด (ZIP)',uri:directZipUrl(entries,base,secret,now)}}
+      {type:'text',text:'แตะภาพเพื่อดูขนาดจริง',size:'xs',color:'#52647A',align:'center',wrap:true},
+      {type:'button',style:'primary',color:'#002D74',height:'sm',action:{type:'uri',label:'ดาวน์โหลด ZIP',uri:directZipUrl(entries,base,secret,now)}}
     ]}
   }};
 }

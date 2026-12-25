@@ -22,7 +22,7 @@ test('2–5 results are rendered as a single ordered Flex gallery with correctly
     assert.equal(thumbnails.length,n);
     assert.deepEqual(thumbnails.map(x=>x.url),messages.map(x=>x.previewImageUrl));
     assert.deepEqual(thumbnails.map(x=>x.action.uri),messages.map(x=>x.originalContentUrl));
-    assert.ok(thumbnails.every(x=>x.aspectMode==='fit'));
+    assert.ok(thumbnails.every(x=>x.aspectMode==='cover'&&x.aspectRatio==='1:1'));
     const zip=body.at(-1).action.uri;
     assert.ok(zip.length<1000);
     assert.deepEqual(verifyGallery(zip,secret,now),entries);
