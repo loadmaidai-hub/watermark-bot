@@ -68,6 +68,9 @@ function createImagePipeline({adapter,line,markImage,clock=()=>Date.now(),log=()
     }catch(error){
       // No image contents, IDs, URLs, tokens, exception details or file paths in logs.
       log('Watermark processing stage='+stage+' category='+classify(error)+' elapsedMs='+Math.max(0,clock()-job.receivedAt));
+      if(stage==='download'&&['line-image-http-404','line-image-http-410'].includes(classify(error))){
+        const unavailable=new Error('LINE original unavailable');unavailable.code='WM_SOURCE_UNAVAILABLE';throw unavailable;
+      }
       throw error;
     }
   }

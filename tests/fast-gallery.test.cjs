@@ -72,3 +72,12 @@ test('time-budget failure does not acknowledge a subset, keeps images eligible f
   assert.equal(r.reason,'processing-time-budget');assert.equal(h.ack.length,0);assert.equal(h.attempts.length,0);
   assert.equal(h.finished[0].status,'failed');assert.equal(h.sent[0][0].type,'text');assert.match(h.sent[0][0].text,/ไม่ทันเวลา/);
 });
+
+test('LINE 404 and 410 for original source are classified without exposing original IDs',async()=>{
+  for(const status of [404,410]){
+    const logs=[];
+    const p=createImagePipeline({clock:()=>now,log:m=>logs.push(m),adapter:{getLogo:async()=>Buffer.from('logo'),saveResult:async()=>assert.fail('must not save')},line:{getImage:async()=>{throw Error('LINE image unavailable ('+status+')');}},markImage:async()=>assert.fail('must not render')});
+    await assert.rejects(()=>p.processImage(photos[0],preset,job),{code:'WM_SOURCE_UNAVAILABLE'});
+    assert.match(logs[0],new RegExp('category=line-image-http-'+status));assert.ok(!logs[0].includes(photos[0].id));
+  }
+});

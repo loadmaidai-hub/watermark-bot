@@ -1,0 +1,345 @@
+--- a/netlify/lib/smart-store.cjs
++++ b/netlify/lib/smart-store.cjs
+@@ -2,13 +2,16 @@
+ const {normalizeImage,queueScope,DEFAULT_TTL_MS}=require('../../functions/src/batch-core.cjs');
+ const {hash}=require('../../functions/src/security.cjs');
+ const {batchKey}=require('./smart-batch.cjs');
+-const DAY=86400000,MAX_PENDING=100;
++const DAY=86400000,MAX_PENDING=100,MAX_ARCHIVE_IMAGES=10;
+ const validId=id=>typeof id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
+ const indexId=(group,id)=>hash(JSON.stringify(['watermark-image-v1',group,id]));
+ 
++const archiveId=(group,scope,key)=>hash(JSON.stringify(['watermark-photo-set-v1',group,scope,key]));
++const tooLarge=()=>{const e=new Error('Archived image set exceeds limit');e.code='WM_SET_TOO_LARGE';return e;};
++
+ function smartStore(db,baseStore,Timestamp){
+   Timestamp=Timestamp||require('firebase-admin/firestore').Timestamp;
+-  const jobs=db.collection('watermark_jobs'),queues=db.collection('watermark_queues'),events=db.collection('watermark_events'),index=db.collection('watermark_image_index');
++  const jobs=db.collection('watermark_jobs'),queues=db.collection('watermark_queues'),events=db.collection('watermark_events'),index=db.collection('watermark_image_index'),archives=db.collection('watermark_photo_sets');
+   const expiry=now=>Timestamp.fromMillis(now+DAY);
+   async function ingest(event,allowedGroup,now=Date.now()){
+     const rawScope=queueScope(event,allowedGroup);
+@@ -26,7 +29,7 @@
+       // Resolve a quoted image only through a group-scoped index; all reads precede writes.
+       const ed=await tx.get(eRef);
+       if(ed.exists)return null;
+-      let scope=actorScope,target=null;
++      let scope=actorScope,target=null,archive=null;
+       if(quoted){
+         if(!validId(message.quotedMessageId)){
+           tx.set(eRef,{expireAt:expiry(now)});
+@@ -34,38 +37,64 @@
+         }
+         const lookup=(await tx.get(index.doc(indexId(allowedGroup,message.quotedMessageId)))).data();
+         if(!lookup||typeof lookup.scope!=='string'||!/^[a-f0-9]{64}$/.test(lookup.scope)||
+-          !Number.isFinite(lookup.timestamp)||lookup.timestamp<now-DEFAULT_TTL_MS||lookup.timestamp>cutoff||
+-          typeof lookup.key!=='string'){
++          !Number.isFinite(lookup.timestamp)||lookup.timestamp>cutoff||
++          typeof lookup.key!=='string'||(!lookup.archiveId&&lookup.timestamp<now-DEFAULT_TTL_MS)){
+           tx.set(eRef,{expireAt:expiry(now)});
+           return reply('ไม่พบภาพที่ Reply หรือภาพหมดอายุ กรุณาส่งภาพใหม่แล้ว Reply ที่รูป');
+         }
+         scope=lookup.scope;
+         target={messageId:message.quotedMessageId,key:lookup.key};
++        if(lookup.archiveId){
++          const expected=archiveId(allowedGroup,scope,target.key);
++          const saved=lookup.archiveId===expected?(await tx.get(archives.doc(expected))).data():null;
++          if(!saved||saved.scope!==scope||saved.key!==target.key||(!saved.oversized&&!saved.entries?.some(e=>e.scope===scope&&e.id===target.messageId&&batchKey(e)===target.key&&e.timestamp<=cutoff))){
++            tx.set(eRef,{expireAt:expiry(now)});
++            return reply('ไม่พบภาพที่ Reply กรุณาส่งภาพใหม่แล้ว Reply ที่รูป');
++          }
++          if(saved.oversized){
++            tx.set(eRef,{expireAt:expiry(now)});
++            return reply('จำนวนภาพเกิน 10 ภาพ กรุณาแบ่งเป็นชุดเล็กลง');
++          }
++          archive=expected;
++        }
+       }
+       const qRef=queues.doc(scope),qd=await tx.get(qRef),state=qd.data()||{};
++      // Read the archive before any transaction writes. It survives queue cleanup.
++      const key=image&&batchKey(image);
++      const aRef=image&&validId(image.id)?archives.doc(archiveId(allowedGroup,scope,key)):null;
++      const previous=aRef?(await tx.get(aRef)).data():null;
++      const oldIndex=aRef?(await tx.get(index.doc(indexId(allowedGroup,image.id)))).data():null;
+       const pending=(state.pending||[]).filter(e=>Number.isFinite(e.timestamp)&&e.timestamp>=now-DEFAULT_TTL_MS);
+       const saveQ=patch=>tx.set(qRef,{...patch,expireAt:expiry(now),updatedAt:Timestamp.fromMillis(now)},{merge:true});
+       tx.set(eRef,{expireAt:expiry(now)});
+       if(image){
+-        if(!validId(image.id)||pending.some(e=>e.id===image.id))return null;
++        if(!aRef||oldIndex?.archiveId)return null;
++        const entry={...image,scope};
++        const entries=previous?.entries||[];
++        const alreadyArchived=entries.some(e=>e.id===image.id);
++        const oversized=!!previous?.oversized||image.total>MAX_ARCHIVE_IMAGES||(!alreadyArchived&&entries.length>=MAX_ARCHIVE_IMAGES);
++        // Only bounded, group/sender-scoped image metadata. No original bytes or expiry.
++        if(!alreadyArchived&&!oversized)entries.push(entry);
++        if(!alreadyArchived||oversized!==!!previous?.oversized)tx.set(aRef,{scope,key,entries,oversized});
++        tx.set(index.doc(indexId(allowedGroup,image.id)),{scope,key,timestamp:image.timestamp,archiveId:aRef.id});
++        // Replayed old image events must not reinsert an already consumed image.
++        if(alreadyArchived||pending.some(e=>e.id===image.id))return null;
+         if(pending.length>=MAX_PENDING){saveQ({pending,overflow:true});return null;}
+-        pending.push({...image,scope});
++        pending.push(entry);
+         saveQ({pending});
+-        // Metadata only. No original bytes, sender profile, or article content.
+-        tx.set(index.doc(indexId(allowedGroup,image.id)),{scope,key:batchKey(image),timestamp:image.timestamp,expireAt:Timestamp.fromMillis(image.timestamp+DEFAULT_TTL_MS)});
+         return null;
+       }
+       if(command==='/help'){
+-        return reply('Reply ที่รูปในชุดที่ต้องการ แล้วพิมพ์ /bpk /bsi /dbk /bdms3h /bdms4h /cancer (สูงสุด 10 ภาพต่อชุด) หากมีชุดเดียวสามารถพิมพ์คำสั่งตรง ๆ ได้');
++        return reply('Reply ที่รูปในชุดที่ต้องการ แล้วพิมพ์ /bpk /bsi /dbk /bdms3h /bdms4h /cancer (สูงสุด 10 ภาพต่อชุด) Reply รูปเดิมเพื่อเปลี่ยนลายน้ำได้ หาก LINE ยังเก็บภาพต้นฉบับอยู่ หากมีชุดเดียวที่ส่งภายใน 10 นาทีสามารถพิมพ์คำสั่งตรง ๆ ได้');
+       }
+       if(command==='/cancel'){
+         if(state.blocked||state.activeJob)return reply('มีชุดภาพกำลังประมวลผลหรือรอผู้ดูแลตรวจสอบ');
+         saveQ({pending:[],overflow:false});
+-        return reply('ล้างชุดภาพของคุณที่รอคำสั่งเรียบร้อย');
++        return reply('ล้างชุดภาพของคุณที่รอคำสั่งเรียบร้อย ยังสามารถ Reply รูปเดิมโดยตรงได้');
+       }
+       // An authorized member can select another member's image in this same group.
+-      // Ensure the exact anchor is still pending and belongs to the indexed owner.
+-      if(target&&!pending.some(e=>e.scope===scope&&e.id===target.messageId&&batchKey(e)===target.key&&e.timestamp<=cutoff)){
++      // Legacy indexes still require a pending anchor; archived quotes were verified above.
++      if(target&&!archive&&!pending.some(e=>e.scope===scope&&e.id===target.messageId&&batchKey(e)===target.key&&e.timestamp<=cutoff)){
+         return reply('ภาพนี้ถูกประมวลผลแล้ว ถูกยกเลิก หรือหมดอายุ กรุณาเลือกชุดภาพใหม่');
+       }
+       if(state.blocked)return reply('ระบบกำลังรอผู้ดูแลตรวจสอบการส่งภาพชุดก่อน');
+@@ -74,11 +103,22 @@
+       if(!event.replyToken)return null;
+       const job={id,scope,groupId:allowedGroup,command,cutoff,receivedAt:now,replyToken:event.replyToken,status:'queued',expireAt:expiry(now),createdAt:Timestamp.fromMillis(now)};
+       if(target)job.photoTarget=target;
++      if(archive)job.photoArchiveId=archive;
+       tx.set(jobRef,job);
+       saveQ({pending,activeJob:id});
+       return null;
+     });
+   }
+-  return {...baseStore,ingest};
++  async function pending(scope,job){
++    if(!job?.photoArchiveId)return baseStore.pending(scope);
++    const target=job.photoTarget;
++    if(!target||scope!==job.scope||job.photoArchiveId!==archiveId(job.groupId,scope,target.key))return [];
++    const saved=(await archives.doc(job.photoArchiveId).get()).data();
++    if(!saved||saved.scope!==scope||saved.key!==target.key)return [];
++    if(saved.oversized)throw tooLarge();
++    // Reload each settling attempt; late image events may complete this exact set.
++    return (saved.entries||[]).filter(e=>e.scope===scope&&batchKey(e)===target.key);
++  }
++  return {...baseStore,ingest,pending};
+ }
+-module.exports={smartStore,indexId};
++module.exports={smartStore,indexId,archiveId};
+--- a/netlify/lib/smart-batch.cjs
++++ b/netlify/lib/smart-batch.cjs
+@@ -16,6 +16,8 @@
+   return result;
+ }
+ function selectSmartBatch(entries,options,job){
++  // Only a verified archived explicit quote bypasses the recent-queue TTL.
++  if(job?.photoArchiveId&&job?.photoTarget)options={...options,ttlMs:Infinity};
+   const all=selectBatch(entries,options);
+   const target=job?.photoTarget;
+   if(target){
+--- a/netlify/functions/process-job-background.mjs
++++ b/netlify/functions/process-job-background.mjs
+@@ -10,6 +10,7 @@
+ import imageLib from '../../functions/src/watermark.cjs';
+ import galleryLib from '../lib/gallery.cjs';
+ import smartBatchLib from '../lib/smart-batch.cjs';
++import smartStoreLib from '../lib/smart-store.cjs';
+ import fastPipeline from '../lib/fast-pipeline.cjs';
+ 
+ const {secret,origin,verifyDispatch}=config;
+@@ -27,7 +28,7 @@
+     const raw=await req.text(),id=verifyDispatch(raw,req.headers.get('x-wm-signature'),secret(process.env,'WM_INTERNAL_SECRET',32));
+     if(!id)return new Response('Unauthorized',{status:401});
+     if(process.env.WM_DISCOVERY_MODE==='true')return new Response('Disabled',{status:503});
+-    const db=firestore(),store=firebaseStore(db),doc=(await db.collection('watermark_jobs').doc(id).get()).data();
++    const db=firestore(),store=smartStoreLib.smartStore(db,firebaseStore(db)),doc=(await db.collection('watermark_jobs').doc(id).get()).data();
+     if(!doc||doc.status!=='queued'||doc.groupId!==secret(process.env,'LINE_ALLOWED_GROUP_ID'))return new Response('OK');
+     const job={...doc,id};
+     if(Date.now()-job.receivedAt>=fastPipeline.START_MS){
+--- a/netlify/lib/fast-pipeline.cjs
++++ b/netlify/lib/fast-pipeline.cjs
+@@ -68,6 +68,9 @@
+     }catch(error){
+       // No image contents, IDs, URLs, tokens, exception details or file paths in logs.
+       log('Watermark processing stage='+stage+' category='+classify(error)+' elapsedMs='+Math.max(0,clock()-job.receivedAt));
++      if(stage==='download'&&['line-image-http-404','line-image-http-410'].includes(classify(error))){
++        const unavailable=new Error('LINE original unavailable');unavailable.code='WM_SOURCE_UNAVAILABLE';throw unavailable;
++      }
+       throw error;
+     }
+   }
+--- a/functions/src/job-runner.cjs
++++ b/functions/src/job-runner.cjs
+@@ -23,7 +23,7 @@
+     // A short settling window accommodates out-of-order webhooks without downloading images.
+     await wait(settleMs);
+     let waited=settleMs,selection;
+-    do{const pending=await store.pending(job.scope);selection=selectForJob(pending,{scope:job.scope,now:job.cutoff,before:job.cutoff,maxImages},job);if(!selection.incomplete.length&&selection.entries.length)break;if(waited>=maxSettleMs)break;await wait(600);waited+=600;}while(true);
++    do{const pending=await store.pending(job.scope,job);selection=selectForJob(pending,{scope:job.scope,now:job.cutoff,before:job.cutoff,maxImages},job);if(!selection.incomplete.length&&selection.entries.length)break;if(waited>=maxSettleMs)break;await wait(600);waited+=600;}while(true);
+     if(selection.ambiguous){reason='ambiguous-batch';await replyText('มีหลายชุดภาพ กรุณา Reply ที่รูปในชุดที่ต้องการ แล้วพิมพ์คำสั่งอีกครั้ง');return {status,delivered,reason};}
+     if(selection.targetMissing){reason='quoted-image-unavailable';await replyText('ไม่พบภาพที่ Reply หรือภาพหมดอายุ กรุณาส่งภาพใหม่');return {status,delivered,reason};}
+     if(selection.incomplete.length){reason='incomplete-image-set';await replyText('รับภาพในชุดยังไม่ครบ กรุณารอสักครู่แล้วพิมพ์คำสั่งอีกครั้ง');return {status,delivered,reason};}
+@@ -49,7 +49,7 @@
+       delivered.push(...ids);
+     }
+     status='done';return {status,delivered};
+-  }catch(e){reason=e?.code==='WM_REPLY_BUDGET'?'processing-time-budget':'processing-failed';if(!delivered.length)await replyText(reason==='processing-time-budget'?'ประมวลผลภาพไม่ทันเวลาตอบกลับ LINE กรุณาลอง Reply อีกครั้ง หรือแบ่งชุดเล็กลง':'ประมวลผลภาพไม่สำเร็จ กรุณาลองใหม่หรือติดต่อผู้ดูแล');return {status,delivered,reason};}
++  }catch(e){reason=e?.code==='WM_REPLY_BUDGET'?'processing-time-budget':e?.code==='WM_SOURCE_UNAVAILABLE'?'source-image-unavailable':e?.code==='WM_SET_TOO_LARGE'?'too-many':'processing-failed';if(!delivered.length)await replyText(reason==='processing-time-budget'?'ประมวลผลภาพไม่ทันเวลาตอบกลับ LINE กรุณาลอง Reply อีกครั้ง หรือแบ่งชุดเล็กลง':reason==='source-image-unavailable'?'LINE ไม่สามารถดึงภาพต้นฉบับได้แล้ว กรุณาส่งภาพชุดนี้ใหม่':reason==='too-many'?'จำนวนภาพเกิน '+maxImages+' ภาพ กรุณาแบ่งเป็นชุดเล็กลง':'ประมวลผลภาพไม่สำเร็จ กรุณาลองใหม่หรือติดต่อผู้ดูแล');return {status,delivered,reason};}
+   finally{await store.finish(job.id,{status:uncertain?'uncertain':status,delivered,reason,scope:job.scope});}
+ }
+ module.exports={runJob};
+--- a/tests/smart-batch.test.cjs
++++ b/tests/smart-batch.test.cjs
+@@ -13,7 +13,7 @@
+ const cmd=(text,quotedMessageId,user='Uoperator',g=group,t=now)=>event({type:'text',id:'command'+sequence,text,...(quotedMessageId!==undefined?{quotedMessageId}:{})},user,g,t);
+ function fakeDb(){
+   const map=new Map();
+-  function ref(coll,id){return {coll,id,path:coll+'/'+id};}
++  function ref(coll,id){const r={coll,id,path:coll+'/'+id};r.get=async()=>snapshot(r);return r;}
+   const snapshot=r=>({exists:map.has(r.path),data:()=>map.has(r.path)?structuredClone(map.get(r.path)):undefined});
+   return {map,collection:coll=>({doc:id=>ref(coll,id)}),runTransaction:async fn=>{
+     let written=false;const writes=[];
+@@ -24,7 +24,7 @@
+   }};
+ }
+ const Timestamp={fromMillis:x=>x};
+-function setup(){const db=fakeDb();return {db,store:smartStore(db,{},Timestamp)};}
++function setup(){const db=fakeDb();return {db,store:smartStore(db,{pending:async scope=>db.map.get('watermark_queues/'+scope)?.pending||[]},Timestamp)};}
+ const data=(db,c,id)=>db.map.get(c+'/'+id);
+ const jobFor=(db,e)=>data(db,'watermark_jobs',hash(e.webhookEventId));
+ const queueFor=(db,u,g=group)=>data(db,'watermark_queues',scope(u,g));
+@@ -73,7 +73,7 @@
+   assert.equal(queueFor(db,'Uoperator'),undefined);
+   assert.deepEqual(selectSmartBatch(queueFor(db,'Uphotographer').pending,opts,j).entries.map(e=>e.id),['a1','a2']);
+   const idx=data(db,'watermark_image_index',indexId(group,'a2'));
+-  assert.deepEqual(Object.keys(idx).sort(),['expireAt','key','scope','timestamp']);
++  assert.deepEqual(Object.keys(idx).sort(),['archiveId','key','scope','timestamp']);
+ });
+ test('unauthorized group and cross-group quote are rejected; only same group metadata is consulted',async()=>{
+   const {db,store}=setup();
+@@ -93,17 +93,32 @@
+   assert.equal(jobFor(db,second),undefined);
+   assert.equal([...db.map.keys()].filter(k=>k.startsWith('watermark_jobs/')).length,1);
+ });
+-test('already consumed, cancelled, expired or unindexed image cannot select another set',async()=>{
+-  const {db,store}=setup();
+-  await store.ingest(photo('a1',null),group,now);
++test('archived image stays selectable after consumption and queue expiry; old legacy index and unknown quote cannot fall back',async()=>{
++  const {db,store}=setup();
++  await store.ingest(photo('a1','A',1,2),group,now);
++  await store.ingest(photo('a2','A',2,2),group,now);
+   await store.ingest(photo('b1',null),group,now);
+-  const q=queueFor(db,'Uphotographer');q.pending=q.pending.filter(e=>e.id!=='a1');
+-  const c=cmd('/bpk','a1');
+-  assert.match((await store.ingest(c,group,now)).text,/ถูกประมวลผล|หมดอายุ/);assert.equal(jobFor(db,c),undefined);
+-  const missing=cmd('/bpk','not-an-image');
+-  assert.match((await store.ingest(missing,group,now)).text,/ไม่พบภาพ/);
+-  const expired=cmd('/bpk','b1','Uoperator',group,now+DEFAULT_TTL_MS+1);
+-  assert.match((await store.ingest(expired,group,now+DEFAULT_TTL_MS+1)).text,/หมดอายุ/);
++  const first=cmd('/bpk','a1');
++  await store.ingest(first,group,now);
++  const j1=jobFor(db,first);
++  assert.deepEqual(selectSmartBatch(await store.pending(j1.scope,j1),opts,j1).entries.map(e=>e.id),['a1','a2']);
++  // Simulate successful delivery followed by normal queue cleanup.
++  const q=queueFor(db,'Uphotographer');
++  q.pending=q.pending.filter(e=>!['a1','a2'].includes(e.id));delete q.activeJob;
++  db.map.delete('watermark_queues/'+j1.scope);
++  const later=now+365*86400000;
++  const second=cmd('/dbk','a2','Uoperator',group,later);
++  assert.equal(await store.ingest(second,group,later),null);
++  const j2=jobFor(db,second);
++  assert.equal(j2.command,'/dbk');assert.notEqual(j2.id,j1.id);
++  assert.equal(j2.photoArchiveId,j1.photoArchiveId);
++  assert.deepEqual(selectSmartBatch(await store.pending(j2.scope,j2),{...opts,now:later,before:later},j2).entries.map(e=>e.id),['a1','a2']);
++  const missing=cmd('/bpk','not-an-image','Uoperator',group,later);
++  assert.match((await store.ingest(missing,group,later)).text,/ไม่พบภาพ/);
++  const legacy={scope:j1.scope,key:'single:legacy',timestamp:now,expireAt:now+DEFAULT_TTL_MS};
++  db.map.set('watermark_image_index/'+indexId(group,'legacy'),legacy);
++  const expired=cmd('/bpk','legacy','Uoperator',group,later);
++  assert.match((await store.ingest(expired,group,later)).text,/หมดอายุ/);
+   assert.equal(jobFor(db,expired),undefined);
+ });
+ test('/cancel only clears the command sender queue, even if it quotes another member photo',async()=>{
+@@ -147,3 +162,65 @@
+   assert.equal(selectSmartBatch(rows.map(e=>({...e,total:null})),opts,target).incomplete.length,1);
+   assert.equal(selectSmartBatch(rows.map(e=>({...e,index:1})),opts,target).incomplete.length,1);
+ });
++
++test('archived reply reloads exact set when a late image webhook completes it',async()=>{
++  const {db,store}=setup();
++  await store.ingest(photo('a1','A',1,2),group,now);
++  const e=cmd('/dbk','a1');await store.ingest(e,group,now);
++  const j=jobFor(db,e);
++  assert.equal(selectSmartBatch(await store.pending(j.scope,j),opts,j).incomplete.length,1);
++  await store.ingest(photo('a2','A',2,2),group,now+1);
++  await store.ingest(photo('b1','B',1,1),group,now+1);
++  assert.deepEqual(selectSmartBatch(await store.pending(j.scope,j),opts,j).entries.map(e=>e.id),['a1','a2']);
++});
++test('unquoted commands still use only recent pending images; archived cancelled images require explicit reply',async()=>{
++  const {db,store}=setup();
++  await store.ingest(photo('a1',null),group,now);
++  await store.ingest(cmd('/cancel',undefined,'Uphotographer'),group,now);
++  const archived=cmd('/bpk','a1','Uphotographer',group,now+DEFAULT_TTL_MS+1000);
++  await store.ingest(archived,group,now+DEFAULT_TTL_MS+1000);
++  const j=jobFor(db,archived);
++  assert.equal((await store.pending(j.scope,j)).length,1);
++  assert.deepEqual(await store.pending(j.scope,{}),[]);
++  assert.equal(selectSmartBatch(await store.pending(j.scope,j),{...opts,now:now+DEFAULT_TTL_MS+1000,before:now+DEFAULT_TTL_MS+1000},{}).entries.length,0);
++});
++test('oversized archives are bounded and explicit reply never delivers a partial set',async()=>{
++  const {db,store}=setup();
++  for(let i=1;i<=11;i++)await store.ingest(photo('large'+i,'large',i,11),group,now);
++  const e=cmd('/dbk','large11');
++  assert.match((await store.ingest(e,group,now)).text,/เกิน 10/);
++  assert.equal(jobFor(db,e),undefined);
++  const idx=data(db,'watermark_image_index',indexId(group,'large11'));
++  const saved=data(db,'watermark_photo_sets',idx.archiveId);
++  assert.equal(saved.oversized,true);assert.ok(saved.entries.length<=10);
++  assert.equal('expireAt' in saved,false);assert.equal('expireAt' in idx,false);
++});
++test('expired original source produces resend prompt without consuming any images',async()=>{
++  const h=harness(pending(['a','b'],['A','A']),{messageId:'a',key:'set:A'});
++  h.deps.processImage=async()=>{const e=new Error('unavailable');e.code='WM_SOURCE_UNAVAILABLE';throw e;};
++  const r=await runJob(h.job,h.deps);
++  assert.equal(r.reason,'source-image-unavailable');assert.deepEqual(h.marked,[]);
++  assert.match(h.sent[0][0].text,/ส่งภาพชุดนี้ใหม่/);
++});
++
++test('two successful archived jobs with different presets fetch the same original IDs, not previous results',async()=>{
++  const {db,store}=setup();
++  await store.ingest(photo('a1','A',1,2),group,now);
++  await store.ingest(photo('a2','A',2,2),group,now);
++  await store.ingest(photo('b1',null),group,now);
++  const fetched=[],sent=[];
++  for(const [preset,t] of [['bpk',now],['dbk',now+30*86400000]]){
++    const e=cmd('/'+preset,'a2','Uoperator',group,t);await store.ingest(e,group,t);
++    const j=jobFor(db,e);
++    const r=await runJob(j,{
++      store:{...store,begin:async()=>true,markSending:async()=>{},markDelivered:async(id,ids)=>{const q=queueFor(db,'Uphotographer');q.pending=q.pending.filter(e=>!ids.includes(e.id));},finish:async()=>{delete queueFor(db,'Uphotographer').activeJob;}},
++      line:{reply:async(token,m)=>sent.push(m),push:async()=>assert.fail('no Push')},
++      loadPreset:async id=>({id}),
++      processImage:async (item,p)=>{fetched.push([item.id,p.id]);return {type:'image',id:item.id,preset:p.id};},
++      allowPush:false,clock:()=>t,wait:async()=>{},settleMs:0,maxSettleMs:0,maxImages:10,selectForJob:selectSmartBatch
++    });
++    assert.equal(r.status,'done');assert.deepEqual(r.delivered,['a1','a2']);
++  }
++  assert.deepEqual(fetched,[['a1','bpk'],['a2','bpk'],['a1','dbk'],['a2','dbk']]);
++  assert.equal(sent.length,2);
++});
+--- a/tests/fast-gallery.test.cjs
++++ b/tests/fast-gallery.test.cjs
+@@ -72,3 +72,12 @@
+   assert.equal(r.reason,'processing-time-budget');assert.equal(h.ack.length,0);assert.equal(h.attempts.length,0);
+   assert.equal(h.finished[0].status,'failed');assert.equal(h.sent[0][0].type,'text');assert.match(h.sent[0][0].text,/ไม่ทันเวลา/);
+ });
++
++test('LINE 404 and 410 for original source are classified without exposing original IDs',async()=>{
++  for(const status of [404,410]){
++    const logs=[];
++    const p=createImagePipeline({clock:()=>now,log:m=>logs.push(m),adapter:{getLogo:async()=>Buffer.from('logo'),saveResult:async()=>assert.fail('must not save')},line:{getImage:async()=>{throw Error('LINE image unavailable ('+status+')');}},markImage:async()=>assert.fail('must not render')});
++    await assert.rejects(()=>p.processImage(photos[0],preset,job),{code:'WM_SOURCE_UNAVAILABLE'});
++    assert.match(logs[0],new RegExp('category=line-image-http-'+status));assert.ok(!logs[0].includes(photos[0].id));
++  }
++});

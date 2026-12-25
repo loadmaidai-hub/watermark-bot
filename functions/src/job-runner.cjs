@@ -23,7 +23,7 @@ async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clo
     // A short settling window accommodates out-of-order webhooks without downloading images.
     await wait(settleMs);
     let waited=settleMs,selection;
-    do{const pending=await store.pending(job.scope);selection=selectForJob(pending,{scope:job.scope,now:job.cutoff,before:job.cutoff,maxImages},job);if(!selection.incomplete.length&&selection.entries.length)break;if(waited>=maxSettleMs)break;await wait(600);waited+=600;}while(true);
+    do{const pending=await store.pending(job.scope,job);selection=selectForJob(pending,{scope:job.scope,now:job.cutoff,before:job.cutoff,maxImages},job);if(!selection.incomplete.length&&selection.entries.length)break;if(waited>=maxSettleMs)break;await wait(600);waited+=600;}while(true);
     if(selection.ambiguous){reason='ambiguous-batch';await replyText('มีหลายชุดภาพ กรุณา Reply ที่รูปในชุดที่ต้องการ แล้วพิมพ์คำสั่งอีกครั้ง');return {status,delivered,reason};}
     if(selection.targetMissing){reason='quoted-image-unavailable';await replyText('ไม่พบภาพที่ Reply หรือภาพหมดอายุ กรุณาส่งภาพใหม่');return {status,delivered,reason};}
     if(selection.incomplete.length){reason='incomplete-image-set';await replyText('รับภาพในชุดยังไม่ครบ กรุณารอสักครู่แล้วพิมพ์คำสั่งอีกครั้ง');return {status,delivered,reason};}
@@ -49,7 +49,7 @@ async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clo
       delivered.push(...ids);
     }
     status='done';return {status,delivered};
-  }catch(e){reason=e?.code==='WM_REPLY_BUDGET'?'processing-time-budget':'processing-failed';if(!delivered.length)await replyText(reason==='processing-time-budget'?'ประมวลผลภาพไม่ทันเวลาตอบกลับ LINE กรุณาลอง Reply อีกครั้ง หรือแบ่งชุดเล็กลง':'ประมวลผลภาพไม่สำเร็จ กรุณาลองใหม่หรือติดต่อผู้ดูแล');return {status,delivered,reason};}
+  }catch(e){reason=e?.code==='WM_REPLY_BUDGET'?'processing-time-budget':e?.code==='WM_SOURCE_UNAVAILABLE'?'source-image-unavailable':e?.code==='WM_SET_TOO_LARGE'?'too-many':'processing-failed';if(!delivered.length)await replyText(reason==='processing-time-budget'?'ประมวลผลภาพไม่ทันเวลาตอบกลับ LINE กรุณาลอง Reply อีกครั้ง หรือแบ่งชุดเล็กลง':reason==='source-image-unavailable'?'LINE ไม่สามารถดึงภาพต้นฉบับได้แล้ว กรุณาส่งภาพชุดนี้ใหม่':reason==='too-many'?'จำนวนภาพเกิน '+maxImages+' ภาพ กรุณาแบ่งเป็นชุดเล็กลง':'ประมวลผลภาพไม่สำเร็จ กรุณาลองใหม่หรือติดต่อผู้ดูแล');return {status,delivered,reason};}
   finally{await store.finish(job.id,{status:uncertain?'uncertain':status,delivered,reason,scope:job.scope});}
 }
 module.exports={runJob};

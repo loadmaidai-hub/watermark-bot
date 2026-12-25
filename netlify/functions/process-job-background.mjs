@@ -10,6 +10,7 @@ import jobLib from '../../functions/src/job-runner.cjs';
 import imageLib from '../../functions/src/watermark.cjs';
 import galleryLib from '../lib/gallery.cjs';
 import smartBatchLib from '../lib/smart-batch.cjs';
+import smartStoreLib from '../lib/smart-store.cjs';
 import fastPipeline from '../lib/fast-pipeline.cjs';
 
 const {secret,origin,verifyDispatch}=config;
@@ -27,7 +28,7 @@ export default async function handler(req){
     const raw=await req.text(),id=verifyDispatch(raw,req.headers.get('x-wm-signature'),secret(process.env,'WM_INTERNAL_SECRET',32));
     if(!id)return new Response('Unauthorized',{status:401});
     if(process.env.WM_DISCOVERY_MODE==='true')return new Response('Disabled',{status:503});
-    const db=firestore(),store=firebaseStore(db),doc=(await db.collection('watermark_jobs').doc(id).get()).data();
+    const db=firestore(),store=smartStoreLib.smartStore(db,firebaseStore(db)),doc=(await db.collection('watermark_jobs').doc(id).get()).data();
     if(!doc||doc.status!=='queued'||doc.groupId!==secret(process.env,'LINE_ALLOWED_GROUP_ID'))return new Response('OK');
     const job={...doc,id};
     if(Date.now()-job.receivedAt>=fastPipeline.START_MS){

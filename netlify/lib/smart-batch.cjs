@@ -16,6 +16,8 @@ function ensureComplete(result){
   return result;
 }
 function selectSmartBatch(entries,options,job){
+  // Only a verified archived explicit quote bypasses the recent-queue TTL.
+  if(job?.photoArchiveId&&job?.photoTarget)options={...options,ttlMs:Infinity};
   const all=selectBatch(entries,options);
   const target=job?.photoTarget;
   if(target){
