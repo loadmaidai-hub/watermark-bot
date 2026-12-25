@@ -1,0 +1,43 @@
+@font-face {
+      font-family: 'LINE Seed Sans TH';
+      src: url('/fonts/LINESeedSansTH_Th.ttf') format('truetype');
+      font-style: normal;
+      font-weight: 100;
+      font-display: swap;
+    }
+    
+@font-face {
+      font-family: 'LINE Seed Sans TH';
+      src: url('/fonts/LINESeedSansTH_Rg.ttf') format('truetype');
+      font-style: normal;
+      font-weight: 400;
+      font-display: swap;
+    }
+    
+@font-face {
+      font-family: 'LINE Seed Sans TH';
+      src: url('/fonts/LINESeedSansTH_Bd.ttf') format('truetype');
+      font-style: normal;
+      font-weight: 700;
+      font-display: swap;
+    }
+    
+@font-face {
+      font-family: 'LINE Seed Sans TH';
+      src: url('/fonts/LINESeedSansTH_XBd.ttf') format('truetype');
+      font-style: normal;
+      font-weight: 800;
+      font-display: swap;
+    }
+    
+@font-face {
+      font-family: 'LINE Seed Sans TH';
+      src: url('/fonts/LINESeedSansTH_He.ttf') format('truetype');
+      font-style: normal;
+      font-weight: 900;
+      font-display: swap;
+    }
+    
+html, body, body * {
+    font-family: 'LINE Seed Sans TH', sans-serif !important;
+}
