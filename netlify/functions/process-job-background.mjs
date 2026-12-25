@@ -8,6 +8,8 @@ import lineLib from '../../functions/src/line.cjs';
 import presetLib from '../../functions/src/presets.cjs';
 import jobLib from '../../functions/src/job-runner.cjs';
 import imageLib from '../../functions/src/watermark.cjs';
+import galleryLib from '../lib/gallery.cjs';
+import smartBatchLib from '../lib/smart-batch.cjs';
 
 const {secret,origin,verifyDispatch}=config;
 const {firestore}=firestoreLib;
@@ -35,6 +37,7 @@ export default async function handler(req){
     sharp.concurrency(1);
     const adapter=blobAdapter(getStore({name:ASSET_STORE,consistency:'strong'}),getStore({name:RESULT_STORE,consistency:'strong'}),{base:origin(process.env),secret:secret(process.env,'WM_IMAGE_SECRET',32)});
     const line=lineClient(secret(process.env,'LINE_CHANNEL_ACCESS_TOKEN'),{timeoutMs:8000,maxBytes:25*1024*1024});
+    const galleryLine=galleryLib.withGalleryReplies(line,{base:origin(process.env),secret:secret(process.env,'WM_IMAGE_SECRET',32),label:job.command.slice(1).toUpperCase()});
     const cache=new Map();
     const loadPreset=async presetId=>{
       if(!/^[a-z0-9_-]{1,30}$/.test(presetId))return null;
@@ -42,8 +45,10 @@ export default async function handler(req){
       return resolvePreset(presetId,d.exists?d.data():null);
     };
     await runJob(job,{
-      store,line,loadPreset,allowPush:false,replyBudgetMs:45000,
-      settleMs:1400,maxSettleMs:4400,maxImages:50,
+      selectForJob:smartBatchLib.selectSmartBatch,
+      planForJob:galleryLib.planGalleryDelivery,
+      store,line:galleryLine,loadPreset,allowPush:false,replyBudgetMs:45000,
+      settleMs:1400,maxSettleMs:4400,maxImages:galleryLib.MAX_GALLERY_IMAGES,
       processImage:async(item,preset,activeJob)=>{
         if(Date.now()-activeJob.receivedAt>=33000)throw Error('Reply time budget exhausted');
         if(!cache.has(preset.assetPath))cache.set(preset.assetPath,await adapter.getLogo(preset.assetPath));

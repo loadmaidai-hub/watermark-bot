@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node server.cjs",
     "test": "node --test tests/*.test.cjs",
-    "check:netlify": "node --check netlify/functions/line-webhook.mjs && node --check netlify/functions/process-job-background.mjs && node --check netlify/functions/watermark-image.mjs && node --check netlify/functions/watermark-cleanup.mjs && node --test tests/netlify.test.cjs"
+    "check:netlify": "node --check netlify/functions/line-webhook.mjs && node --check netlify/functions/process-job-background.mjs && node --check netlify/functions/watermark-image.mjs && node --check netlify/functions/watermark-cleanup.mjs && node --test tests/netlify.test.cjs && node --check netlify/functions/watermark-gallery.mjs && node --test tests/gallery.test.cjs && node --check netlify/lib/smart-store.cjs && node --check netlify/lib/smart-batch.cjs && node --test tests/smart-batch.test.cjs && node --test tests/ten-photos.test.cjs"
   },
   "engines": {
     "node": "22"

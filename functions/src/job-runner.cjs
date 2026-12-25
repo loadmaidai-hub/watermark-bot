@@ -6,7 +6,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
  * Adapter contract: durable begin, pending, markSending, markDelivered, clearSending, finish.
  * Never resend an ambiguous reply or push. Keep queue locked for operator review if network outcome is uncertain.
  */
-async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clock=()=>Date.now(),wait=sleep,settleMs=2400,maxSettleMs=6000,maxImages=50,replyBudgetMs=45000}){
+async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clock=()=>Date.now(),wait=sleep,settleMs=2400,maxSettleMs=6000,maxImages=50,replyBudgetMs=45000,selectForJob=selectBatch,planForJob=planDelivery}){
   const started=await store.begin(job.id);if(!started)return {status:'duplicate'};
   let delivered=[],status='failed',reason='',uncertain=false;
   const replyText=async text=>{if(!job.replyToken||clock()-job.receivedAt>=replyBudgetMs)return false;try{await line.reply(job.replyToken,[{type:'text',text}]);return true;}catch{return false;}};
@@ -18,11 +18,13 @@ async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clo
     // A short settling window accommodates out-of-order webhooks without downloading images.
     await wait(settleMs);
     let waited=settleMs,selection;
-    do{const pending=await store.pending(job.scope);selection=selectBatch(pending,{scope:job.scope,now:job.cutoff,before:job.cutoff,maxImages});if(!selection.incomplete.length&&selection.entries.length)break;if(waited>=maxSettleMs)break;await wait(600);waited+=600;}while(true);
+    do{const pending=await store.pending(job.scope);selection=selectForJob(pending,{scope:job.scope,now:job.cutoff,before:job.cutoff,maxImages},job);if(!selection.incomplete.length&&selection.entries.length)break;if(waited>=maxSettleMs)break;await wait(600);waited+=600;}while(true);
+    if(selection.ambiguous){reason='ambiguous-batch';await replyText('มีหลายชุดภาพ กรุณา Reply ที่รูปในชุดที่ต้องการ แล้วพิมพ์คำสั่งอีกครั้ง');return {status,delivered,reason};}
+    if(selection.targetMissing){reason='quoted-image-unavailable';await replyText('ไม่พบภาพที่ Reply หรือภาพหมดอายุ กรุณาส่งภาพใหม่');return {status,delivered,reason};}
     if(selection.incomplete.length){reason='incomplete-image-set';await replyText('รับภาพในชุดยังไม่ครบ กรุณารอสักครู่แล้วพิมพ์คำสั่งอีกครั้ง');return {status,delivered,reason};}
     if(!selection.entries.length){reason='empty';await replyText('กรุณาส่งภาพก่อนพิมพ์คำสั่ง');return {status,delivered,reason};}
     if(selection.tooMany){reason='too-many';await replyText('จำนวนภาพเกิน '+maxImages+' ภาพ กรุณาแบ่งเป็นชุดเล็กลง');return {status,delivered,reason};}
-    const plan=planDelivery(selection.entries,{allowPush});
+    const plan=planForJob(selection.entries,{allowPush});
     if(plan.status!=='ready'){reason=plan.status;await replyText('จำนวนภาพเกิน 5 ภาพและไม่ได้เปิด Push กรุณาแบ่งชุด');return {status,delivered,reason};}
     for(let no=0;no<plan.requests.length;no++){
       const chunk=plan.requests[no];const messages=[];

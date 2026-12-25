@@ -17,7 +17,7 @@ async function purgeFirestore(db,{now=Date.now(),max=150}={}){
     });
   }
   let count=0;
-  for(const name of ['watermark_events','watermark_jobs','watermark_queues']){
+  for(const name of ['watermark_events','watermark_jobs','watermark_queues','watermark_image_index']){
     const expired=await db.collection(name).where('expireAt','<=',Timestamp.fromMillis(now)).limit(max).get();
     if(expired.empty)continue;
     const batch=db.batch();

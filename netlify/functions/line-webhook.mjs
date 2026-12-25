@@ -2,6 +2,7 @@ import config from '../lib/config.cjs';
 import firestoreLib from '../lib/firestore.cjs';
 import webhook from '../lib/webhook-core.cjs';
 import storeLib from '../../functions/src/firebase-store.cjs';
+import smartStoreLib from '../lib/smart-store.cjs';
 import lineLib from '../../functions/src/line.cjs';
 
 const {secret,origin,dispatchBody}=config;
@@ -26,7 +27,7 @@ export default async function handler(req){
     }
     const allowed=secret(process.env,'LINE_ALLOWED_GROUP_ID');
     if(!/^C[0-9a-f]{32}$/i.test(allowed))return respond('Bot not configured',503);
-    const db=firestore(),store=firebaseStore(db),line=lineClient(secret(process.env,'LINE_CHANNEL_ACCESS_TOKEN'));
+    const db=firestore(),store=smartStoreLib.smartStore(db,firebaseStore(db)),line=lineClient(secret(process.env,'LINE_CHANNEL_ACCESS_TOKEN'));
     const base=origin(process.env),internalKey=secret(process.env,'WM_INTERNAL_SECRET',32);
     await ingestWebhook(parsed.events,{
       store,allowed,line,
