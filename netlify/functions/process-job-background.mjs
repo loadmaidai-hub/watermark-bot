@@ -1,0 +1,62 @@
+import {getStore} from '@netlify/blobs';
+import sharp from 'sharp';
+import config from '../lib/config.cjs';
+import firestoreLib from '../lib/firestore.cjs';
+import blobs from '../lib/blob-adapter.cjs';
+import storeLib from '../../functions/src/firebase-store.cjs';
+import lineLib from '../../functions/src/line.cjs';
+import presetLib from '../../functions/src/presets.cjs';
+import jobLib from '../../functions/src/job-runner.cjs';
+import imageLib from '../../functions/src/watermark.cjs';
+
+const {secret,origin,verifyDispatch}=config;
+const {firestore}=firestoreLib;
+const {blobAdapter,ASSET_STORE,RESULT_STORE}=blobs;
+const {firebaseStore}=storeLib;
+const {lineClient}=lineLib;
+const {resolvePreset}=presetLib;
+const {runJob}=jobLib;
+const {markImage}=imageLib;
+
+export default async function handler(req){
+  if(req.method!=='POST')return new Response('Method not allowed',{status:405});
+  try{
+    const raw=await req.text(),id=verifyDispatch(raw,req.headers.get('x-wm-signature'),secret(process.env,'WM_INTERNAL_SECRET',32));
+    if(!id)return new Response('Unauthorized',{status:401});
+    if(process.env.WM_DISCOVERY_MODE==='true')return new Response('Disabled',{status:503});
+    const db=firestore(),store=firebaseStore(db),doc=(await db.collection('watermark_jobs').doc(id).get()).data();
+    if(!doc||doc.status!=='queued'||doc.groupId!==secret(process.env,'LINE_ALLOWED_GROUP_ID'))return new Response('OK');
+    const job={...doc,id};
+    if(Date.now()-job.receivedAt>=40000){
+      if(await store.begin(id))await store.finish(id,{status:'failed',reason:'reply-window-expired',scope:job.scope,delivered:[]});
+      return new Response('OK');
+    }
+    sharp.cache({memory:64,files:0,items:64});
+    sharp.concurrency(1);
+    const adapter=blobAdapter(getStore({name:ASSET_STORE,consistency:'strong'}),getStore({name:RESULT_STORE,consistency:'strong'}),{base:origin(process.env),secret:secret(process.env,'WM_IMAGE_SECRET',32)});
+    const line=lineClient(secret(process.env,'LINE_CHANNEL_ACCESS_TOKEN'),{timeoutMs:8000,maxBytes:25*1024*1024});
+    const cache=new Map();
+    const loadPreset=async presetId=>{
+      if(!/^[a-z0-9_-]{1,30}$/.test(presetId))return null;
+      const d=await db.collection('watermark_presets').doc(presetId).get();
+      return resolvePreset(presetId,d.exists?d.data():null);
+    };
+    await runJob(job,{
+      store,line,loadPreset,allowPush:false,replyBudgetMs:45000,
+      settleMs:1400,maxSettleMs:4400,maxImages:50,
+      processImage:async(item,preset,activeJob)=>{
+        if(Date.now()-activeJob.receivedAt>=33000)throw Error('Reply time budget exhausted');
+        if(!cache.has(preset.assetPath))cache.set(preset.assetPath,await adapter.getLogo(preset.assetPath));
+        const photo=await line.getImage(item.id);
+        const output=await markImage(photo,cache.get(preset.assetPath),preset);
+        if(Date.now()-activeJob.receivedAt>=39000)throw Error('Reply time budget exhausted');
+        return adapter.saveResult(activeJob.id,output);
+      }
+    });
+    return new Response('OK');
+  }catch{
+    // Netlify may retry a background invocation. Transactional begin prevents duplicate delivery.
+    console.error('Watermark background job failed; review Firestore state');
+    return new Response('Temporary failure',{status:500});
+  }
+}
