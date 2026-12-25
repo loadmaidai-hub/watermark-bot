@@ -2,11 +2,16 @@
 const {selectBatch,planDelivery}=require('./batch-core.cjs');
 const {randomUUID}=require('node:crypto');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function processSequential(images,preset,job,processImage){
+  const out=[];
+  for(const item of images)out.push(await processImage(item,preset,job));
+  return out;
+}
 /**
  * Adapter contract: durable begin, pending, markSending, markDelivered, clearSending, finish.
  * Never resend an ambiguous reply or push. Keep queue locked for operator review if network outcome is uncertain.
  */
-async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clock=()=>Date.now(),wait=sleep,settleMs=2400,maxSettleMs=6000,maxImages=50,replyBudgetMs=45000,selectForJob=selectBatch,planForJob=planDelivery}){
+async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clock=()=>Date.now(),wait=sleep,settleMs=2400,maxSettleMs=6000,maxImages=50,replyBudgetMs=45000,selectForJob=selectBatch,planForJob=planDelivery,processBatch=processSequential}){
   const started=await store.begin(job.id);if(!started)return {status:'duplicate'};
   let delivered=[],status='failed',reason='',uncertain=false;
   const replyText=async text=>{if(!job.replyToken||clock()-job.receivedAt>=replyBudgetMs)return false;try{await line.reply(job.replyToken,[{type:'text',text}]);return true;}catch{return false;}};
@@ -27,8 +32,7 @@ async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clo
     const plan=planForJob(selection.entries,{allowPush});
     if(plan.status!=='ready'){reason=plan.status;await replyText('จำนวนภาพเกิน 5 ภาพและไม่ได้เปิด Push กรุณาแบ่งชุด');return {status,delivered,reason};}
     for(let no=0;no<plan.requests.length;no++){
-      const chunk=plan.requests[no];const messages=[];
-      for(const item of chunk.images)messages.push(await processImage(item,p,job));
+      const chunk=plan.requests[no];const messages=await processBatch(chunk.images,p,job,processImage);
       const ids=chunk.images.map(x=>x.id);
       let type=chunk.type,replyKey=null;
       if(type==='reply'&&(!job.replyToken||clock()-job.receivedAt>=replyBudgetMs)){if(!allowPush){reason='reply-expired';return {status,delivered,reason};}type='push';}
@@ -45,7 +49,7 @@ async function runJob(job,{store,line,loadPreset,processImage,allowPush=true,clo
       delivered.push(...ids);
     }
     status='done';return {status,delivered};
-  }catch(e){reason='processing-failed';if(!delivered.length)await replyText('ประมวลผลภาพไม่สำเร็จ กรุณาลองใหม่หรือติดต่อผู้ดูแล');return {status,delivered,reason};}
+  }catch(e){reason=e?.code==='WM_REPLY_BUDGET'?'processing-time-budget':'processing-failed';if(!delivered.length)await replyText(reason==='processing-time-budget'?'ประมวลผลภาพไม่ทันเวลาตอบกลับ LINE กรุณาลอง Reply อีกครั้ง หรือแบ่งชุดเล็กลง':'ประมวลผลภาพไม่สำเร็จ กรุณาลองใหม่หรือติดต่อผู้ดูแล');return {status,delivered,reason};}
   finally{await store.finish(job.id,{status:uncertain?'uncertain':status,delivered,reason,scope:job.scope});}
 }
 module.exports={runJob};
