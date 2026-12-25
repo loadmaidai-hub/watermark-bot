@@ -1,0 +1,1 @@
+Font requirement: LINE Seed Sans TH only. Supply original licensed Regular and Bold web font files as LINESeedSansTH-Regular.woff2 and LINESeedSansTH-Bold.woff2. Original supplied archive could not be transferred at this time. Local installed copies are accepted; browser cannot guarantee this font before assets are supplied.

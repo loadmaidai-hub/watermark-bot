@@ -1,0 +1,7 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // All Bot queues, event IDs, delivery records and presets are server-side only.
+    match /{document=**} { allow read, write: if false; }
+  }
+}

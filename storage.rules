@@ -1,0 +1,8 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Only trusted server service account writes/reads using IAM.
+    // LINE retrieves output through time-limited signed HTTPS URLs.
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}
