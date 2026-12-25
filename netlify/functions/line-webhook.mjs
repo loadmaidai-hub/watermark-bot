@@ -22,7 +22,7 @@ export default async function handler(req){
     if(!parsed.events.length)return respond('OK');
     if(process.env.WM_DISCOVERY_MODE==='true'){
       // Temporary setup mode: never download/handle images or commands.
-      for(const e of parsed.events)if(e?.type==='join'&&e.source?.type==='group'&&/^C[0-9a-f]{32}$/i.test(e.source.groupId||''))console.info('Watermark setup group ID:',e.source.groupId);
+      for(const e of parsed.events)if((e?.type==='join'||(e?.type==='message'&&e.message?.type==='text'&&e.message.text.trim().toLowerCase()==='/groupid'))&&e.source?.type==='group'&&/^C[0-9a-f]{32}$/i.test(e.source.groupId||''))console.info('Watermark setup group ID:',e.source.groupId);
       return respond('OK');
     }
     const allowed=secret(process.env,'LINE_ALLOWED_GROUP_ID');
