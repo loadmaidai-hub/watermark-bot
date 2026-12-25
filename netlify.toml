@@ -9,7 +9,7 @@
 [functions]
   node_bundler = "esbuild"
   external_node_modules = ["sharp", "firebase-admin"]
-  included_files = ["node_modules/@img/**"]
+  included_files = ["node_modules/**"]
 
 [[headers]]
   for = "/*"
