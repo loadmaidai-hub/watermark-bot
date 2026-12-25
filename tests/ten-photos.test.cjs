@@ -24,7 +24,7 @@ test('6 to 10 photos fit in one ordered Flex bubble; signed gallery URL stays wi
     assert.ok(url.length<=1000);
     assert.ok(Buffer.byteLength(JSON.stringify(flex.contents))<=30_000);
     assert.deepEqual(verifyGallery(url,secret,now),e);
-    const res=galleryResponse(new Request(url),opts);
+    const res=galleryResponse(new Request(galleryUrl(e,base,secret,now)),opts);
     assert.equal(res.status,200);
     assert.equal(((await res.text()).match(/data-original href=/g)||[]).length,n);
   }

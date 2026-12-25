@@ -42,6 +42,14 @@ function galleryUrl(entries,base,secret,now=Date.now()){
   if(u.toString().length>1000)throw Error('Gallery URL exceeds LINE URI limit');
   return u.toString();
 }
+function directZipUrl(entries,base,secret,now=Date.now()){
+  const u=new URL(galleryUrl(entries,base,secret,now));
+  u.pathname='/.netlify/functions/watermark-zip';
+  // Download through the device browser rather than an intermediate HTML page.
+  u.searchParams.set('openExternalBrowser','1');
+  if(u.toString().length>1000)throw Error('ZIP URL exceeds LINE URI limit');
+  return u.toString();
+}
 function verifyGallery(url,secret,now=Date.now()){
   try{
     const u=new URL(url),token=u.searchParams.get('g'),sig=u.searchParams.get('s');
@@ -75,7 +83,7 @@ function flexGallery(messages,{base,secret,label='',now=Date.now()}){
       {type:'box',layout:'vertical',spacing:'xs',contents:rows},
       {type:'text',text:'ประมวลผลสำเร็จ '+entries.length+' ภาพ',size:'sm',color:'#52647A',align:'center',wrap:true},
       {type:'text',text:'แตะภาพเพื่อเปิดไฟล์เต็มขนาด',size:'xs',color:'#52647A',align:'center',wrap:true},
-      {type:'button',style:'primary',color:'#002D74',height:'sm',action:{type:'uri',label:'ดาวน์โหลดทั้งหมด (ZIP)',uri:galleryUrl(entries,base,secret,now)}}
+      {type:'button',style:'primary',color:'#002D74',height:'sm',action:{type:'uri',label:'ดาวน์โหลดทั้งหมด (ZIP)',uri:directZipUrl(entries,base,secret,now)}}
     ]}
   }};
 }
@@ -94,10 +102,10 @@ function withGalleryReplies(line,options){
 }
 const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function downloadScript(){return clientScript;}
-function galleryHtml(entries,base,secret,nonce){
+function galleryHtml(entries,base,secret,nonce,large=false){
   const images=entries.map(e=>entryUrls(e,base,secret));
   const cards=images.map((u,i)=>`<article><a href="${esc(u.original)}" target="_blank" rel="noopener noreferrer"><img src="${esc(u.preview)}" alt="ภาพที่ ${i+1}"></a><a class="individual" data-original href="${esc(u.original)}" download="watermark-${String(i+1).padStart(2,'0')}.jpg">ดาวน์โหลดภาพ ${i+1}</a></article>`).join('');
-  return `<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Watermark Bot</title><style nonce="${nonce}">*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font-family:system-ui,sans-serif;background:#eef3f8;color:#163149}main{max-width:680px;margin:auto;padding:20px}header{margin-bottom:18px}h1{color:#002D74;margin:0 0 6px;font-size:24px}p{line-height:1.5}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}article{background:#fff;border-radius:12px;overflow:hidden;border:1px solid #dce5ef}img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#e1eaf3}.individual{display:block;text-align:center;padding:12px 4px;color:#002D74;font-size:14px;text-decoration:none}button,#ready{display:block;width:100%;border:0;border-radius:10px;padding:14px;background:#002D74;color:white;text-align:center;font-weight:700;font-size:16px;text-decoration:none;cursor:pointer;margin-top:16px}button:disabled{opacity:.55}#status{min-height:42px;font-size:14px;color:#52647A}small{display:block;color:#52647A;line-height:1.5}a:focus-visible,button:focus-visible{outline:3px solid #6ab8de;outline-offset:3px}</style></head><body><main><header><h1>Watermark Bot</h1><p>ภาพพร้อมดาวน์โหลด ${entries.length} ภาพ</p></header><section>${cards}</section><button id="zip" type="button">ดาวน์โหลดทั้งหมด (ZIP)</button><p id="status" role="status" aria-live="polite"></p><a id="ready" hidden>แตะเพื่อดาวน์โหลด ZIP</a><small>หาก LINE เปิดไฟล์ ZIP ไม่ได้ ให้เปิดหน้านี้ในเบราว์เซอร์ภายนอก ลิงก์มีอายุไม่เกิน 6 ชั่วโมง</small></main><script nonce="${nonce}">${downloadScript()}</script></body></html>`;
+  return `<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Watermark Bot</title><style nonce="${nonce}">*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font-family:system-ui,sans-serif;background:#eef3f8;color:#163149}main{max-width:680px;margin:auto;padding:20px}header{margin-bottom:18px}h1{color:#002D74;margin:0 0 6px;font-size:24px}p{line-height:1.5}section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}article{background:#fff;border-radius:12px;overflow:hidden;border:1px solid #dce5ef}img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;background:#e1eaf3}.individual{display:block;text-align:center;padding:12px 4px;color:#002D74;font-size:14px;text-decoration:none}button,#ready{display:block;width:100%;border:0;border-radius:10px;padding:14px;background:#002D74;color:white;text-align:center;font-weight:700;font-size:16px;text-decoration:none;cursor:pointer;margin-top:16px}button:disabled{opacity:.55}#status{min-height:42px;font-size:14px;color:#52647A}small{display:block;color:#52647A;line-height:1.5}a:focus-visible,button:focus-visible{outline:3px solid #6ab8de;outline-offset:3px}</style></head><body><main><header><h1>Watermark Bot</h1><p>ภาพพร้อมดาวน์โหลด ${entries.length} ภาพ</p>${large?'<p>ไฟล์ชุดนี้มีขนาดเกินขีดจำกัดการดาวน์โหลดตรง กรุณากดดาวน์โหลด ZIP ด้านล่างเพื่อรับภาพคุณภาพเดิมทั้งหมด</p>':''}</header><section>${cards}</section><button id="zip" type="button">ดาวน์โหลดทั้งหมด (ZIP)</button><p id="status" role="status" aria-live="polite"></p><a id="ready" hidden>แตะเพื่อดาวน์โหลด ZIP</a><small>หาก LINE เปิดไฟล์ ZIP ไม่ได้ ให้เปิดหน้านี้ในเบราว์เซอร์ภายนอก ลิงก์มีอายุไม่เกิน 6 ชั่วโมง</small></main><script nonce="${nonce}">${downloadScript()}</script></body></html>`;
 }
 function galleryResponse(req,{base,secret,now=Date.now()}){
   const common={'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow'};
@@ -106,6 +114,6 @@ function galleryResponse(req,{base,secret,now=Date.now()}){
   if(!entries)return new Response('Not found or expired',{status:404,headers:common});
   const nonce=randomBytes(18).toString('base64');
   const headers={...common,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; img-src 'self'; connect-src 'self'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"};
-  return new Response(req.method==='HEAD'?null:galleryHtml(entries,base,secret,nonce),{headers});
+  return new Response(req.method==='HEAD'?null:galleryHtml(entries,base,secret,nonce,new URL(req.url).searchParams.get('large')==='1'),{headers});
 }
-module.exports={MAX_GALLERY_IMAGES,planGalleryDelivery,flexGallery,withGalleryReplies,galleryUrl,verifyGallery,entryUrls,galleryResponse,downloadScript};
+module.exports={MAX_GALLERY_IMAGES,planGalleryDelivery,flexGallery,withGalleryReplies,galleryUrl,directZipUrl,verifyGallery,entryUrls,galleryResponse,downloadScript};
