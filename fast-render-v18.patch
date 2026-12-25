@@ -1,0 +1,94 @@
+--- a/functions/src/watermark.cjs
++++ b/functions/src/watermark.cjs
+@@ -1,6 +1,26 @@
+ 'use strict';
+ const sharp=require('sharp'),Engine=require('./watermark-engine.cjs');
+ const MAX_INPUT_PIXELS=40_000_000,MAX_OVERLAY_PIXELS=60_000_000,MAX_IMAGE=10_000_000,MAX_PREVIEW=1_000_000;
++// Normal output retains quality 95 and original dimensions. Standard libjpeg
++// avoids MozJPEG's expensive trellis/scan optimizations on large photo batches.
++const jpegOptions=quality=>({quality,mozjpeg:false,optimiseCoding:true,quantisationTable:3});
++async function encodeWithinLimit(pipe,W,H,maxBytes=MAX_IMAGE){
++  let original;
++  // Re-encode directly from the composited source, rather than repeatedly
++  // compressing a previously encoded JPEG. Only fall back when LINE's cap requires it.
++  for(const quality of [95,90,82,72]){
++    original=await pipe.clone().jpeg(jpegOptions(quality)).toBuffer();
++    if(original.length<=maxBytes)return original;
++  }
++  let maxSide=Math.max(W,H);
++  while(original.length>maxBytes&&maxSide>1600){
++    maxSide=Math.floor(maxSide*.8);
++    // Keep the same final fallback as before for unusually large source images.
++    original=await sharp(original).resize({width:maxSide,height:maxSide,fit:'inside',withoutEnlargement:true}).jpeg(jpegOptions(85)).toBuffer();
++  }
++  if(original.length>maxBytes)throw Error('Output exceeds LINE image limit');
++  return original;
++}
+ async function markImage(photo,logo,p){
+   const meta=await sharp(photo,{limitInputPixels:MAX_INPUT_PIXELS}).metadata();
+   if(!meta.width||!meta.height||!['jpeg','png','webp','heif'].includes(meta.format)||meta.pages>1)throw Error('Unsupported or animated image');
+@@ -20,14 +40,10 @@
+   }
+   let pipe=sharp(photo,{limitInputPixels:MAX_INPUT_PIXELS}).rotate();
+   if(overlays.length)pipe=pipe.composite(overlays);
+-  let original=await pipe.flatten({background:'#ffffff'}).toColourspace('srgb').jpeg({quality:95,mozjpeg:true}).toBuffer();
+-  for(const quality of [90,82,72]){if(original.length<=MAX_IMAGE)break;original=await sharp(original).jpeg({quality,mozjpeg:true}).toBuffer();}
+-  let maxSide=Math.max(W,H);
+-  while(original.length>MAX_IMAGE&&maxSide>1600){maxSide=Math.floor(maxSide*.8);original=await sharp(original).resize({width:maxSide,height:maxSide,fit:'inside',withoutEnlargement:true}).jpeg({quality:85,mozjpeg:true}).toBuffer();}
+-  if(original.length>MAX_IMAGE)throw Error('Output exceeds LINE image limit');
++  const original=await encodeWithinLimit(pipe.flatten({background:'#ffffff'}).toColourspace('srgb'),W,H);
+   let preview=await sharp(original).resize({width:640,height:640,fit:'inside',withoutEnlargement:true}).jpeg({quality:80}).toBuffer();
+   if(preview.length>MAX_PREVIEW)preview=await sharp(original).resize({width:400,height:400,fit:'inside',withoutEnlargement:true}).jpeg({quality:65}).toBuffer();
+   if(preview.length>MAX_PREVIEW)throw Error('Preview exceeds LINE limit');
+   return {original,preview};
+ }
+-module.exports={markImage,MAX_IMAGE,MAX_PREVIEW};
++module.exports={markImage,MAX_IMAGE,MAX_PREVIEW,encodeWithinLimit};
+--- a/tests/sharp.test.cjs
++++ b/tests/sharp.test.cjs
+@@ -1,6 +1,6 @@
+ 'use strict';
+ const {test}=require('node:test'),assert=require('node:assert/strict');
+-let sharp;try{sharp=require('../functions/node_modules/sharp');}catch{}
++let sharp;try{sharp=require('../functions/node_modules/sharp');}catch{try{sharp=require('sharp');}catch{}}
+ test('server Sharp adapter preserves dimensions and applies transparent logo', {skip:!sharp},async()=>{
+   const {markImage}=require('../functions/src/watermark.cjs'),{resolvePreset}=require('../functions/src/presets.cjs');
+   const photo=await sharp({create:{width:800,height:600,channels:3,background:'#164678'}}).png().toBuffer();
+@@ -19,3 +19,37 @@
+   const result=await markImage(image,logo,resolvePreset('bdms3h'));
+   const meta=await sharp(result.original).metadata();assert.equal(meta.width,400);assert.equal(meta.height,800);
+ });
++
++test('fast JPEG retains quality 95 and original dimensions when within limit', {skip:!sharp},async()=>{
++  const {encodeWithinLimit}=require('../functions/src/watermark.cjs');
++  const w=512,h=384,raw=Buffer.alloc(w*h*3);let seed=912;
++  for(let i=0;i<raw.length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;raw[i]=seed>>>24;}
++  const pipe=sharp(raw,{raw:{width:w,height:h,channels:3}});
++  const expected=await pipe.clone().jpeg({quality:95,mozjpeg:false,optimiseCoding:true,quantisationTable:3}).toBuffer();
++  const actual=await encodeWithinLimit(pipe,w,h);
++  assert.deepEqual(actual,expected);
++  const meta=await sharp(actual).metadata();assert.equal(meta.width,w);assert.equal(meta.height,h);
++});
++test('size fallback encodes from original source rather than recompressing the 95 JPEG', {skip:!sharp},async()=>{
++  const {encodeWithinLimit}=require('../functions/src/watermark.cjs');
++  const w=512,h=384,raw=Buffer.alloc(w*h*3);let seed=314;
++  for(let i=0;i<raw.length;i++){seed=(Math.imul(seed,1664525)+1013904223)>>>0;raw[i]=seed>>>24;}
++  const pipe=sharp(raw,{raw:{width:w,height:h,channels:3}});
++  const q95=await pipe.clone().jpeg({quality:95,mozjpeg:false,optimiseCoding:true,quantisationTable:3}).toBuffer();
++  const q90=await pipe.clone().jpeg({quality:90,mozjpeg:false,optimiseCoding:true,quantisationTable:3}).toBuffer();
++  assert.ok(q95.length>q90.length);
++  const actual=await encodeWithinLimit(pipe,w,h,q90.length);
++  assert.deepEqual(actual,q90);
++  const meta=await sharp(actual).metadata();assert.equal(meta.width,w);assert.equal(meta.height,h);
++  await assert.rejects(()=>encodeWithinLimit(pipe,w,h,1),/Output exceeds LINE image limit/);
++});
++test('fast watermark preserves EXIF rotation and preview dimensions', {skip:!sharp},async()=>{
++  const {markImage}=require('../functions/src/watermark.cjs'),{resolvePreset}=require('../functions/src/presets.cjs');
++  const photo=await sharp({create:{width:1200,height:800,channels:3,background:'#3b516a'}}).jpeg({quality:95}).withMetadata({orientation:6}).toBuffer();
++  const logo=await sharp({create:{width:480,height:100,channels:4,background:{r:255,g:255,b:255,alpha:.8}}}).png().toBuffer();
++  const result=await markImage(photo,logo,{...resolvePreset('dbk'),opacity:70});
++  const meta=await sharp(result.original).metadata(),preview=await sharp(result.preview).metadata();
++  assert.equal(meta.width,800);assert.equal(meta.height,1200);
++  assert.equal(Math.max(preview.width,preview.height),640);
++  assert.ok(result.original.length<=10000000&&result.preview.length<=1000000);
++});
